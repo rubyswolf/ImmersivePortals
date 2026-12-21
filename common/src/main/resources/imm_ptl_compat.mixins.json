@@ -6,6 +6,8 @@
   "plugin": "qouteall.imm_ptl.core.compat.IPCompatMixinPlugin",
   "client": [
     "iris.MixinIrisPipelineManager",
+    "iris.IrisRenderTargetAccessor",
+    "iris.MixinIrisCompositeRenderer",
     "iris.MixinIrisRenderingPipeline",
     "iris.MixinIrisLevelExtractor",
     "iris.MixinIrisCommonUniforms",

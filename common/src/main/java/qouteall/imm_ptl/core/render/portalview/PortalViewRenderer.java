@@ -197,21 +197,28 @@ public class PortalViewRenderer {
         return activeLightmap;
     }
 
-    public static final RenderPipeline PORTAL_VIEW_PIPELINE = RenderPipeline.builder(
+    public static final RenderPipeline PORTAL_VIEW_PIPELINE =
+        viewPipeline("portal_view", GpuFormat.RGBA8_UNORM, true);
+    private static final RenderPipeline BLOOM_PIPELINE =
+        viewPipeline("portal_bloom", GpuFormat.RG11B10_FLOAT, false);
+
+    private static RenderPipeline viewPipeline(String name, GpuFormat format, boolean writeDepth) {
+        return RenderPipeline.builder(
             net.minecraft.client.renderer.RenderPipelines.GLOBALS_SNIPPET
         )
         .withBindGroupLayout(BindGroupLayouts.PROJECTION)
         .withBindGroupLayout(BindGroupLayouts.DYNAMIC_TRANSFORMS)
         .withBindGroupLayout(BindGroupLayouts.SAMPLER0)
-        .withLocation(Identifier.fromNamespaceAndPath("immersive_portals", "pipeline/portal_view"))
+        .withLocation(Identifier.fromNamespaceAndPath("immersive_portals", "pipeline/" + name))
         .withVertexShader(Identifier.fromNamespaceAndPath("immersive_portals", "core/portal_view"))
         .withFragmentShader(Identifier.fromNamespaceAndPath("immersive_portals", "core/portal_view"))
-        .withColorTargetState(new ColorTargetState(Optional.empty(), GpuFormat.RGBA8_UNORM, ColorTargetState.WRITE_COLOR))
+        .withColorTargetState(new ColorTargetState(Optional.empty(), format, ColorTargetState.WRITE_COLOR))
         .withCull(false)
         .withVertexBinding(0, DefaultVertexFormat.POSITION)
         .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
-        .withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, true))
+        .withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, writeDepth))
         .build();
+    }
 
     public static class PortalView {
         public final Portal portal;
@@ -2135,7 +2142,31 @@ public class PortalViewRenderer {
     /**
      * Called by the frame graph of the main LevelRenderer after the main pass.
      */
+    // Complementary builds its glow from the main scene before our final composite.
+    // Cover hidden emitters with the resolved destination, preserving foreground depth.
+    public static void beforeBloom(GpuTextureView color) {
+        if (!shaderPackFrame || isRenderingViews || views.isEmpty() || mainLevelProjection == null
+            || color.texture().getFormat() != GpuFormat.RG11B10_FLOAT) return;
+        GameRenderer renderer = Minecraft.getInstance().gameRenderer;
+        RenderTarget main = renderer.mainRenderTarget();
+        if (color.texture().getWidth(0) != main.width || color.texture().getHeight(0) != main.height) return;
+        GpuBufferSlice projection = RenderSystem.getProjectionMatrixBuffer();
+        var type = RenderSystem.getProjectionType();
+        try {
+            RenderSystem.setProjectionMatrix(mainLevelProjection, mainLevelProjectionType);
+            CameraRenderState camera = renderer.gameRenderState().levelRenderState.cameraRenderState;
+            drawViews(main, new Matrix4f(camera.viewRotationMatrix), camera.pos, color);
+        }
+        finally {
+            if (projection != null) RenderSystem.setProjectionMatrix(projection, type);
+        }
+    }
+
     public static void drawViews(RenderTarget mainTarget, Matrix4f viewRotation, Vec3 cameraPos) {
+        drawViews(mainTarget, viewRotation, cameraPos, null);
+    }
+
+    private static void drawViews(RenderTarget mainTarget, Matrix4f viewRotation, Vec3 cameraPos, GpuTextureView bloom) {
         // nested destination: the panes of its own portals; main view: all views of the frame
         boolean mainTargetPass = drawListStack.isEmpty();
         List<PortalView> list = mainTargetPass ? views : drawListStack.peek();
@@ -2177,6 +2208,10 @@ public class PortalViewRenderer {
 
         try {
             for (PortalView view : list) {
+                if (bloom != null) {
+                    if (view.target != null) drawView(view, mainTarget, viewRotation, cameraPos, bloom);
+                    continue;
+                }
                 if (view.target == null) {
                     if (view.placeholderOnly) {
                         updatePlaceholder(view, deltaSeconds, true);
@@ -2184,7 +2219,7 @@ public class PortalViewRenderer {
                     drawShaderFallback(view, mainTarget, viewRotation, cameraPos);
                     continue;
                 }
-                drawView(view, mainTarget, viewRotation, cameraPos);
+                drawView(view, mainTarget, viewRotation, cameraPos, null);
                 drawOverlay(view, mainTarget, viewRotation, cameraPos);
                 boolean netherPlaceholder = usesLoadingPlaceholder(view.portal);
                 boolean endPlaceholder = view.portal instanceof qouteall.imm_ptl.core.portal.EndPortalEntity;
@@ -2352,7 +2387,7 @@ public class PortalViewRenderer {
         }
     }
 
-    private static void drawView(PortalView view, RenderTarget mainTarget, Matrix4f viewRotation, Vec3 cameraPos) {
+    private static void drawView(PortalView view, RenderTarget mainTarget, Matrix4f viewRotation, Vec3 cameraPos, GpuTextureView bloom) {
         Portal portal = view.portal;
 
         MeshData meshData;
@@ -2409,10 +2444,10 @@ public class PortalViewRenderer {
                 );
 
                 try (RenderPass renderPass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
-                    () -> "Portal view", mainTarget.getColorTextureView(), Optional.empty(),
+                    () -> "Portal view", bloom != null ? bloom : mainTarget.getColorTextureView(), Optional.empty(),
                     mainTarget.getDepthTextureView(), OptionalDouble.empty()
                 )) {
-                    renderPass.setPipeline(RenderSystem.getCompiledPipeline(PORTAL_VIEW_PIPELINE));
+                    renderPass.setPipeline(RenderSystem.getCompiledPipeline(bloom != null ? BLOOM_PIPELINE : PORTAL_VIEW_PIPELINE));
                     RenderSystem.bindDefaultUniforms(renderPass);
                     renderPass.setUniform("DynamicTransforms", dynamicTransform);
                     renderPass.setUniform("Sampler0", view.target.getColorTextureView(), viewSampler);

@@ -228,6 +228,10 @@ public class IPCompatMixinPlugin implements IMixinConfigPlugin {
                     && hasMethod(node, "preparePipeline",
                     "(Lnet/irisshaders/iris/shaderpack/materialmap/NamespacedId;)" + WORLD_RENDERING_PIPELINE)
                     && hasMethod(node, "destroyPipeline", "()V");
+                case "IrisRenderTargetAccessor" -> hasMethod(node, "getTextureView",
+                    "(ZZ)Lcom/mojang/renderpearl/api/textures/GpuTextureView;");
+                case "MixinIrisCompositeRenderer" -> hasMethod(node, "renderAll", "()V")
+                    && hasField(node, "renderTargets", "Lnet/irisshaders/iris/targets/RenderTargets;");
                 case "MixinIrisRenderingPipeline" -> matchesIrisRenderingPipeline(node);
                 case "MixinIrisLevelExtractor" -> matchesIrisLevelExtractor(node);
                 case "MixinIrisCommonUniforms" -> {
