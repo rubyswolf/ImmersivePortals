@@ -86,12 +86,17 @@ public class PortalWandItem extends Item {
         ItemStack w3 = new ItemStack(instance);
         w3.set(COMPONENT_TYPE, Mode.COPY_PORTAL);
         entries.accept(w3);
+
+        ItemStack w4 = new ItemStack(instance);
+        w4.set(COMPONENT_TYPE, Mode.EXTEND_EDGE);
+        entries.accept(w4);
     }
     
     public static enum Mode {
         CREATE_PORTAL,
         DRAG_PORTAL,
-        COPY_PORTAL;
+        COPY_PORTAL,
+        EXTEND_EDGE;
         
         public static final Mode FALLBACK = CREATE_PORTAL;
         
@@ -106,6 +111,7 @@ public class PortalWandItem extends Item {
                 case "create_portal" -> CREATE_PORTAL;
                 case "drag_portal" -> DRAG_PORTAL;
                 case "copy_portal" -> COPY_PORTAL;
+                case "extend_edge" -> EXTEND_EDGE;
                 default -> FALLBACK;
             };
         }
@@ -114,7 +120,8 @@ public class PortalWandItem extends Item {
             return switch (this) {
                 case CREATE_PORTAL -> DRAG_PORTAL;
                 case DRAG_PORTAL -> COPY_PORTAL;
-                case COPY_PORTAL -> CREATE_PORTAL;
+                case COPY_PORTAL -> EXTEND_EDGE;
+                case EXTEND_EDGE -> CREATE_PORTAL;
             };
         }
         
@@ -130,6 +137,7 @@ public class PortalWandItem extends Item {
                 case CREATE_PORTAL -> "create_portal";
                 case DRAG_PORTAL -> "drag_portal";
                 case COPY_PORTAL -> "copy_portal";
+                case EXTEND_EDGE -> "extend_edge";
             };
         }
         
@@ -138,6 +146,7 @@ public class PortalWandItem extends Item {
                 case CREATE_PORTAL -> Component.translatable("imm_ptl.wand.mode.create_portal");
                 case DRAG_PORTAL -> Component.translatable("imm_ptl.wand.mode.drag_portal");
                 case COPY_PORTAL -> Component.translatable("imm_ptl.wand.mode.copy_portal");
+                case EXTEND_EDGE -> Component.translatable("imm_ptl.wand.mode.extend_edge");
             };
         }
         
@@ -165,7 +174,7 @@ public class PortalWandItem extends Item {
                 case CREATE_PORTAL -> {
                     ClientPortalWandPortalCreation.onLeftClick();
                 }
-                case DRAG_PORTAL -> {
+                case DRAG_PORTAL, EXTEND_EDGE -> {
                     ClientPortalWandPortalDrag.onLeftClick();
                 }
                 case COPY_PORTAL -> {
@@ -204,7 +213,7 @@ public class PortalWandItem extends Item {
             case CREATE_PORTAL -> {
                 ClientPortalWandPortalCreation.onRightClick();
             }
-            case DRAG_PORTAL -> {
+            case DRAG_PORTAL, EXTEND_EDGE -> {
                 ClientPortalWandPortalDrag.onRightClick();
             }
             case COPY_PORTAL -> {
@@ -279,7 +288,7 @@ public class PortalWandItem extends Item {
         
         switch (mode) {
             case CREATE_PORTAL -> ClientPortalWandPortalCreation.updateDisplay();
-            case DRAG_PORTAL -> ClientPortalWandPortalDrag.updateDisplay();
+            case DRAG_PORTAL, EXTEND_EDGE -> ClientPortalWandPortalDrag.updateDisplay();
             case COPY_PORTAL -> ClientPortalWandPortalCopy.updateDisplay();
         }
     }
@@ -336,7 +345,7 @@ public class PortalWandItem extends Item {
             case CREATE_PORTAL -> ClientPortalWandPortalCreation.render(
                 poseStack, bufferSource, camX, camY, camZ
             );
-            case DRAG_PORTAL -> ClientPortalWandPortalDrag.render(
+            case DRAG_PORTAL, EXTEND_EDGE -> ClientPortalWandPortalDrag.render(
                 poseStack, bufferSource, camX, camY, camZ
             );
             case COPY_PORTAL -> ClientPortalWandPortalCopy.render(

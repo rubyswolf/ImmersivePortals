@@ -265,6 +265,9 @@
   "imm_ptl.wand.mode.create_portal": "Create Portal",
   "imm_ptl.wand.mode.drag_portal": "Drag Portal",
   "imm_ptl.wand.mode.copy_portal": "Copy Portal",
+  "imm_ptl.wand.mode.extend_edge": "Extend Edge",
+  "imm_ptl.wand.pre_extend_edge": "Hold %s to move the highlighted edge on both sides",
+  "imm_ptl.wand.extend_rectangular_only": "Extend Edge requires a rectangular portal",
 
   "imm_ptl.wand.finished": "Portal Generated",
   "imm_ptl.wand.overlap": "The two side overlaps. Only generates one-way one-faced portal.",

@@ -58,6 +58,17 @@ public class ClientPortalWandPortalDrag {
     @Nullable
     private static PortalLocalXYNormalized lockedAnchor;
     
+    private static int selectedResizeEdge;
+    private static boolean previousEdgeMode;
+    private static double edgeGrabOffset;
+
+    private static boolean edgeMode() {
+        LocalPlayer player = Minecraft.getInstance().player;
+        return player != null && player.getMainHandItem().getItem() == PortalWandItem.instance
+            && player.getMainHandItem().getOrDefault(PortalWandItem.COMPONENT_TYPE, PortalWandItem.Mode.FALLBACK)
+                == PortalWandItem.Mode.EXTEND_EDGE;
+    }
+
     private static boolean lockWidth = false;
     private static boolean lockHeight = false;
     
@@ -174,6 +185,7 @@ public class ClientPortalWandPortalDrag {
     
     public static void reset() {
         selectedPortalId = null;
+        selectedResizeEdge = 0;
         clearLock();
         selectionStatus = null;
         cursor.clearTarget();
@@ -195,6 +207,7 @@ public class ClientPortalWandPortalDrag {
             undoDragging();
         }
         else {
+            if (edgeMode()) return;
             if (selectionStatus != null) {
                 if (selectionStatus.selectsHorizontalEdge) {
                     lockWidth = !lockWidth;
@@ -290,6 +303,13 @@ public class ClientPortalWandPortalDrag {
             return;
         }
         
+        boolean extendsEdge = edgeMode();
+        if (extendsEdge != previousEdgeMode) {
+            if (isDragging()) undoDragging();
+            reset();
+            previousEdgeMode = extendsEdge;
+        }
+
         if (!minecraft.options.keyUse.isDown()) {
             isUndoing = false;
         }
@@ -321,6 +341,7 @@ public class ClientPortalWandPortalDrag {
         ).orElse(null);
         
         if (rayTraceResult == null) {
+            selectedResizeEdge = 0;
             selectionStatus = null;
             cursor.clearTarget();
             renderedPlane.clearTarget();
@@ -344,6 +365,15 @@ public class ClientPortalWandPortalDrag {
         
         Portal portal = rayTraceResult.getFirst();
         Vec3 hitPos = rayTraceResult.getSecond().hitPos();
+        if (extendsEdge && (!(portal.getPortalShape() instanceof qouteall.imm_ptl.core.portal.shape.RectangularPortalShape)
+            || portal.getPortalState().isMirror)) {
+            selectedResizeEdge = 0;
+            selectionStatus = null;
+            cursor.clearTarget();
+            renderedRect.clearTarget();
+            CustomTextOverlay.putText(Component.translatable("imm_ptl.wand.extend_rectangular_only"));
+            return;
+        }
         
         if (selectedPortalId == null) {
             selectedPortalId = portal.getUUID();
@@ -391,6 +421,30 @@ public class ClientPortalWandPortalDrag {
         boolean selectsHorizontalEdge = rawSelection.ny() < 0 || rawSelection.ny() > 1.0;
         boolean selectsVerticalEdge = rawSelection.nx() < 0 || rawSelection.nx() > 1.0;
         
+        if (extendsEdge) {
+            // Compare in blocks, so a tall or wide opening does not bias selection.
+            double[] distances = {
+                Math.abs(rawSelection.nx()) * portal.getWidth(),
+                Math.abs(1 - rawSelection.nx()) * portal.getWidth(),
+                Math.abs(rawSelection.ny()) * portal.getHeight(),
+                Math.abs(1 - rawSelection.ny()) * portal.getHeight()
+            };
+            int closest = 0;
+            for (int i = 1; i < distances.length; i++) {
+                if (distances[i] < distances[closest]) closest = i;
+            }
+            selectedResizeEdge = closest + 1;
+            selection = switch (selectedResizeEdge) {
+                case 1 -> new PortalLocalXYNormalized(0, selection.ny());
+                case 2 -> new PortalLocalXYNormalized(1, selection.ny());
+                case 3 -> new PortalLocalXYNormalized(selection.nx(), 0);
+                default -> new PortalLocalXYNormalized(selection.nx(), 1);
+            };
+            selectsHorizontalEdge = false;
+            selectsVerticalEdge = false;
+        } else {
+            selectedResizeEdge = 0;
+        }
         selectionStatus = new SelectionStatus(
             selection, selectsHorizontalEdge, selectsVerticalEdge
         );
@@ -424,7 +478,13 @@ public class ClientPortalWandPortalDrag {
             player, cursorPos, portal
         );
         
-        if (selectsHorizontalEdge) {
+        if (extendsEdge) {
+            CustomTextOverlay.putText(Component.translatable(
+                "imm_ptl.wand.pre_extend_edge", minecraft.options.keyUse.getTranslatedKeyMessage()
+            ));
+            renderedPrePlane.clearTarget();
+        }
+        else if (selectsHorizontalEdge) {
             CustomTextOverlay.putText(
                 Component.translatable(
                     "imm_ptl.wand.lock_width",
@@ -510,9 +570,18 @@ public class ClientPortalWandPortalDrag {
             cursorPos = plane.rayTrace(eyePos, viewVec);
             
             if (cursorPos != null) {
-                cursorPos = align(cursorPos, alignment);
-                
-                cursorPos = plane.getProjection(cursorPos);
+                int edge = draggingContext.draggingInfo().resizeEdge;
+                if (edge != 0) {
+                    UnilateralPortalState original = draggingContext.originalPortalState().getThisSideState();
+                    Vec3 anchor = draggingContext.draggingInfo().draggingAnchor.getPos(original);
+                    Vec3 axis = (edge <= 2 ? original.getAxisW() : original.getAxisH()).normalize();
+                    double shift = cursorPos.subtract(anchor).dot(axis) - edgeGrabOffset;
+                    if (alignment > 0) shift = Math.round(shift * alignment) / (double) alignment;
+                    cursorPos = anchor.add(axis.scale(shift));
+                } else {
+                    cursorPos = align(cursorPos, alignment);
+                    cursorPos = plane.getProjection(cursorPos);
+                }
             }
         }
         else if (sphere != null) {
@@ -569,7 +638,7 @@ public class ClientPortalWandPortalDrag {
         
         Portal portal = WandUtil.getClientPortalByUUID(draggingContext.portalId());
         
-        boolean shouldDisplaySize = lockedAnchor != null;
+        boolean shouldDisplaySize = lockedAnchor != null || draggingContext.draggingInfo().resizeEdge != 0;
         
         PortalState animationEndingState = getAnimationEndingState();
         
@@ -624,6 +693,7 @@ public class ClientPortalWandPortalDrag {
             return;
         }
         
+        if (edgeMode() && (!previousEdgeMode || selectedResizeEdge == 0)) return;
         Portal portal = getSelectedPortal();
         
         if (portal == null) {
@@ -662,14 +732,20 @@ public class ClientPortalWandPortalDrag {
         
         PortalWandInteraction.DraggingInfo draggingInfo = new PortalWandInteraction.DraggingInfo(
             lockedAnchor, selectedAnchor, null,
-            lockWidth, lockHeight
+            lockWidth, lockHeight, edgeMode() ? selectedResizeEdge : 0
         );
         
         ResourceKey<Level> currDim = player.level().dimension();
         
         Pair<Plane, MutableComponent> info = getPlayerFacingPlaneAligned(player, cursorPos, portal);
         Plane plane = info.getFirst();
-        
+        if (draggingInfo.resizeEdge != 0) {
+            plane = new Plane(cursorPos, portal.getNormal());
+            Vec3 hit = plane.rayTrace(player.getEyePosition(RenderStates.getPartialTick()), player.getLookAngle());
+            Vec3 axis = (draggingInfo.resizeEdge <= 2 ? portal.getAxisW() : portal.getAxisH()).normalize();
+            edgeGrabOffset = hit == null ? 0 : hit.subtract(cursorPos).dot(axis);
+        }
+
         renderedPlane.setTarget(new RenderedPlane(
             new WithDim<>(currDim, plane),
             1
@@ -682,7 +758,7 @@ public class ClientPortalWandPortalDrag {
             plane,
             null,
             draggingInfo,
-            info.getSecond().withStyle(ChatFormatting.GOLD),
+            (draggingInfo.resizeEdge != 0 ? Component.literal("portal") : info.getSecond()).withStyle(ChatFormatting.GOLD),
             portal.getPortalState()
         );
     }
@@ -869,6 +945,25 @@ public class ClientPortalWandPortalDrag {
         
         Vec3 cameraPos = new Vec3(camX, camY, camZ);
         
+        if (edgeMode() && selectedResizeEdge != 0 && selectionStatus != null) {
+            Portal selected = getSelectedPortal();
+            if (selected != null) {
+                PortalState state = selected.getPortalState();
+                double w = state.width / 2, h = state.height / 2;
+                Vec3 a, b;
+                if (selectedResizeEdge <= 2) {
+                    double x = selectedResizeEdge == 1 ? -w : w;
+                    a = state.getPointOnSurface(x, -h);
+                    b = state.getPointOnSurface(x, h);
+                } else {
+                    double y = selectedResizeEdge == 3 ? -h : h;
+                    a = state.getPointOnSurface(-w, y);
+                    b = state.getPointOnSurface(w, y);
+                }
+                net.minecraft.gizmos.Gizmos.line(a, b, 0xffb3ff00, 5f).setAlwaysOnTop();
+            }
+        }
+
         WandLineCollector collector = (WandLineCollector) bufferSource;
         VertexConsumer vertexConsumer = collector.lines();
         
@@ -1218,8 +1313,8 @@ public class ClientPortalWandPortalDrag {
         if (PortalWandInteraction.validateDraggedPortalState(
             draggingContext.originalPortalState(), newState, player
         )) {
-            PortalState newFullState = draggingContext.originalPortalState().withThisSideUpdated(
-                newState, draggingContext.draggingInfo.shouldLockScale()
+            PortalState newFullState = PortalWandInteraction.completeDrag(
+                draggingContext.originalPortalState(), newState, draggingContext.draggingInfo()
             );
             selectedPortal.setPortalState(newFullState);
             selectedPortal.rectifyClusterPortals(false);
@@ -1257,9 +1352,7 @@ public class ClientPortalWandPortalDrag {
             return null;
         }
         
-        return draggingContext.originalPortalState().withThisSideUpdated(
-            newThisSide, draggingContext.draggingInfo().shouldLockScale()
-        );
+        return PortalWandInteraction.completeDrag(draggingContext.originalPortalState(), newThisSide, draggingContext.draggingInfo());
     }
     
 }

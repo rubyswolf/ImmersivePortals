@@ -85,6 +85,14 @@ public class PortalWandInteraction {
                 return;
             }
             
+            if (!Double.isFinite(cursorPos.x) || !Double.isFinite(cursorPos.y) || !Double.isFinite(cursorPos.z)) return;
+            if (draggingInfo.resizeEdge != 0) {
+                ItemStack held = player.getMainHandItem();
+                if (held.getItem() != PortalWandItem.instance
+                    || held.getOrDefault(PortalWandItem.COMPONENT_TYPE, PortalWandItem.Mode.FALLBACK) != PortalWandItem.Mode.EXTEND_EDGE
+                    || !(portal.getPortalShape() instanceof qouteall.imm_ptl.core.portal.shape.RectangularPortalShape)
+                    || portal.getPortalState().isMirror) return;
+            }
             handleDraggingRequest(player, portalId, cursorPos, draggingInfo, portal);
         }
         
@@ -350,6 +358,7 @@ public class PortalWandInteraction {
         public @Nullable Vec3 previousRotationAxis;
         public final boolean lockWidth;
         public final boolean lockHeight;
+        public final int resizeEdge; // 0 = ordinary drag, 1/2 = -/+ width, 3/4 = -/+ height
         
         public DraggingInfo(
             @Nullable PortalLocalXYNormalized lockedAnchor,
@@ -358,6 +367,16 @@ public class PortalWandInteraction {
             boolean lockWidth,
             boolean lockHeight
         ) {
+            this(lockedAnchor, draggingAnchor, previousRotationAxis, lockWidth, lockHeight, 0);
+        }
+
+        public DraggingInfo(
+            @Nullable PortalLocalXYNormalized lockedAnchor,
+            PortalLocalXYNormalized draggingAnchor,
+            @Nullable Vec3 previousRotationAxis,
+            boolean lockWidth, boolean lockHeight, int resizeEdge
+        ) {
+            this.resizeEdge = resizeEdge;
             this.lockedAnchor = lockedAnchor;
             this.draggingAnchor = draggingAnchor;
             this.previousRotationAxis = previousRotationAxis;
@@ -370,6 +389,14 @@ public class PortalWandInteraction {
         }
         
         public boolean isValid() {
+            if (resizeEdge < 0 || resizeEdge > 4 || draggingAnchor == null) return false;
+            if (resizeEdge != 0 && (lockedAnchor != null || lockWidth || lockHeight)) return false;
+            if (resizeEdge != 0 && switch (resizeEdge) {
+                case 1 -> draggingAnchor.nx() != 0;
+                case 2 -> draggingAnchor.nx() != 1;
+                case 3 -> draggingAnchor.ny() != 0;
+                default -> draggingAnchor.ny() != 1;
+            }) return false;
             if (lockedAnchor != null) {
                 if (!lockedAnchor.isValid()) {
                     return false;
@@ -387,6 +414,20 @@ public class PortalWandInteraction {
         UnilateralPortalState originalState, Vec3 cursorPos, DraggingInfo info,
         boolean updateInternalState
     ) {
+        if (info.resizeEdge != 0) {
+            boolean width = info.resizeEdge <= 2;
+            double sign = info.resizeEdge == 1 || info.resizeEdge == 3 ? -1 : 1;
+            Vec3 axis = (width ? originalState.getAxisW() : originalState.getAxisH()).normalize();
+            double shift = cursorPos.subtract(info.draggingAnchor.getPos(originalState)).dot(axis);
+            double newSize = (width ? originalState.width() : originalState.height()) + sign * shift;
+            if (!Double.isFinite(newSize) || newSize < 0.05 || newSize > 64.1) return null;
+            return new UnilateralPortalState.Builder()
+                .from(originalState)
+                .position(originalState.position().add(axis.scale(shift / 2)))
+                .width(width ? newSize : originalState.width())
+                .height(width ? originalState.height() : newSize)
+                .build();
+        }
         if (info.lockedAnchor == null) {
             Vec3 offset = info.draggingAnchor.getOffset(originalState);
             Vec3 newPos = cursorPos.subtract(offset);
@@ -412,6 +453,20 @@ public class PortalWandInteraction {
         return r.newState();
     }
     
+    // Moving the destination centre by the transformed origin displacement
+    // preserves the complete affine mapping, including scale and rotation.
+    public static PortalState completeDrag(
+        PortalState original, UnilateralPortalState resized, DraggingInfo info
+    ) {
+        if (info.resizeEdge == 0) return original.withThisSideUpdated(resized, info.shouldLockScale());
+        return new PortalState(
+            original.fromWorld, resized.position(),
+            original.toWorld, original.transformPoint(resized.position()),
+            original.scaling, original.rotation, original.orientation,
+            resized.width(), resized.height(), original.thickness, original.isMirror
+        );
+    }
+
     private static void handleFinishDrag(ServerPlayer player) {
         DraggingSession session = of(player.level().getServer()).draggingSessionMap.remove(player);
         
@@ -457,6 +512,7 @@ public class PortalWandInteraction {
         DraggingSession session = portalWandInteraction.draggingSessionMap.get(player);
         
         if (session != null && session.portalId.equals(portalId)) {
+            if (session.lastDraggingInfo.resizeEdge != draggingInfo.resizeEdge) return;
             // reuse session
         }
         else {
@@ -474,7 +530,7 @@ public class PortalWandInteraction {
             true
         );
         if (validateDraggedPortalState(session.originalState, newThisSideState, player)) {
-            portal.setThisSideState(newThisSideState, draggingInfo.shouldLockScale());
+            portal.setPortalState(completeDrag(session.originalState, newThisSideState, draggingInfo));
             portal.reloadAndSyncToClientNextTick();
             portal.rectifyClusterPortals(true);
         }
