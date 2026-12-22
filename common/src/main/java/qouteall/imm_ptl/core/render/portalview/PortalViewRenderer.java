@@ -21,6 +21,7 @@ import com.mojang.renderpearl.api.textures.AddressMode;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuSampler;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
+import com.mojang.renderpearl.api.textures.GpuTexture;
 import net.minecraft.client.Camera;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
@@ -202,6 +203,22 @@ public class PortalViewRenderer {
     private static final RenderPipeline BLOOM_PIPELINE =
         viewPipeline("portal_bloom", GpuFormat.RG11B10_FLOAT, false);
 
+    private static final RenderPipeline HDR_PORTAL_PIPELINE = RenderPipeline.builder(
+            net.minecraft.client.renderer.RenderPipelines.GLOBALS_SNIPPET
+        )
+        .withBindGroupLayout(BindGroupLayouts.PROJECTION)
+        .withBindGroupLayout(BindGroupLayouts.DYNAMIC_TRANSFORMS)
+        .withBindGroupLayout(BindGroupLayouts.SAMPLER0_SAMPLER1_SAMPLER2)
+        .withLocation(Identifier.fromNamespaceAndPath("immersive_portals", "pipeline/portal_hdr"))
+        .withVertexShader(Identifier.fromNamespaceAndPath("immersive_portals", "core/portal_view"))
+        .withFragmentShader(Identifier.fromNamespaceAndPath("immersive_portals", "core/portal_hdr"))
+        .withColorTargetState(new ColorTargetState(Optional.empty(), GpuFormat.RG11B10_FLOAT, ColorTargetState.WRITE_COLOR))
+        .withCull(false)
+        .withVertexBinding(0, DefaultVertexFormat.POSITION)
+        .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
+        .withDepthStencilState(new DepthStencilState(CompareOp.ALWAYS_PASS, true))
+        .build();
+
     private static RenderPipeline viewPipeline(String name, GpuFormat format, boolean writeDepth) {
         return RenderPipeline.builder(
             net.minecraft.client.renderer.RenderPipelines.GLOBALS_SNIPPET
@@ -233,6 +250,7 @@ public class PortalViewRenderer {
         public boolean placeholderOnly = false;
         // whether this view's persistent Iris target is currently pinned in-flight in DimensionPipelinePool
         public boolean pinned = false;
+        private boolean hdrComposited = false;
 
         PortalView(Portal portal, TextureTarget target) {
             this.portal = portal;
@@ -727,6 +745,59 @@ public class PortalViewRenderer {
         return reusableMeshBuffer;
     }
 
+    // HDR inputs are captured before the destination's bloom pass. They are
+    // reusable copies so Iris can freely reuse its own render targets.
+    private record HdrInput(GpuTextureView color, GpuTextureView depth) {}
+    private static final java.util.Map<RenderTarget, HdrInput> hdrInputs = new java.util.IdentityHashMap<>();
+    private static final List<GpuTextureView> availableHdrCopies = new ArrayList<>();
+    private static final List<GpuTextureView> usedHdrCopies = new ArrayList<>();
+    private static GpuTextureView sourceDepth;
+    private static boolean hdrFailed;
+
+    private static void closeCopy(GpuTextureView copy) {
+        GpuTexture texture = copy.texture();
+        copy.close();
+        texture.close();
+    }
+
+    private static GpuTextureView copyForPostProcessing(GpuTextureView source) {
+        GpuTexture texture = source.texture();
+        int width = texture.getWidth(0), height = texture.getHeight(0);
+        GpuTextureView copy = null;
+        for (int i = 0; i < availableHdrCopies.size(); i++) {
+            GpuTexture candidate = availableHdrCopies.get(i).texture();
+            if (candidate.getFormat() == texture.getFormat()
+                && candidate.getWidth(0) == width && candidate.getHeight(0) == height) {
+                copy = availableHdrCopies.remove(i);
+                break;
+            }
+        }
+        if (copy == null) {
+            GpuTexture storage = RenderSystem.getDevice().createTexture(
+                "Portal post-processing copy", GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING,
+                texture.getFormat(), width, height, 1, 1
+            );
+            try {
+                copy = RenderSystem.getDevice().createTextureView(storage);
+            }
+            catch (Throwable e) {
+                storage.close();
+                throw e;
+            }
+        }
+        try {
+            RenderSystem.getDevice().createCommandEncoder().copyTextureToTexture(
+                texture, copy.texture(), 0, 0, 0, 0, 0, width, height
+            );
+            usedHdrCopies.add(copy);
+            return copy;
+        }
+        catch (Throwable e) {
+            closeCopy(copy);
+            throw e;
+        }
+    }
+
     private static RenderTarget activeTarget = null;
     private static boolean isRenderingViews = false;
 
@@ -977,6 +1048,9 @@ public class PortalViewRenderer {
 
     public static void cleanUp() {
         endFrame();
+        availableHdrCopies.forEach(PortalViewRenderer::closeCopy);
+        availableHdrCopies.clear();
+        hdrFailed = false;
         cloudRendererPool.forEach(net.minecraft.client.renderer.CloudRenderer::close);
         cloudRendererPool.clear();
         cloudRenderersUsed = 0;
@@ -1050,6 +1124,11 @@ public class PortalViewRenderer {
             buffer.close();
         }
         buffersToClose.clear();
+        hdrInputs.clear();
+        availableHdrCopies.forEach(PortalViewRenderer::closeCopy);
+        availableHdrCopies.clear();
+        availableHdrCopies.addAll(usedHdrCopies);
+        usedHdrCopies.clear();
     }
 
     private static TextureTarget acquireTarget(int width, int height) {
@@ -2145,8 +2224,23 @@ public class PortalViewRenderer {
     // Complementary builds its glow from the main scene before our final composite.
     // Cover hidden emitters with the resolved destination, preserving foreground depth.
     public static void beforeBloom(GpuTextureView color) {
-        if (!shaderPackFrame || isRenderingViews || views.isEmpty() || mainLevelProjection == null
-            || color.texture().getFormat() != GpuFormat.RG11B10_FLOAT) return;
+        if (!shaderPackFrame || color.texture().getFormat() != GpuFormat.RG11B10_FLOAT) return;
+        if (isRenderingViews) {
+            if (!hdrFailed && currentViewIsIris && viewDepth == 1 && activeTarget != null
+                && !hdrInputs.containsKey(activeTarget)) {
+                try {
+                    GpuTextureView hdr = copyForPostProcessing(color);
+                    GpuTextureView depth = copyForPostProcessing(activeTarget.getDepthTextureView());
+                    hdrInputs.put(activeTarget, new HdrInput(hdr, depth));
+                }
+                catch (Throwable e) {
+                    hdrFailed = true;
+                    LOGGER.error("Portal HDR capture unavailable, using resolved panes", e);
+                }
+            }
+            return;
+        }
+        if (views.isEmpty() || mainLevelProjection == null) return;
         GameRenderer renderer = Minecraft.getInstance().gameRenderer;
         RenderTarget main = renderer.mainRenderTarget();
         if (color.texture().getWidth(0) != main.width || color.texture().getHeight(0) != main.height) return;
@@ -2155,6 +2249,31 @@ public class PortalViewRenderer {
         try {
             RenderSystem.setProjectionMatrix(mainLevelProjection, mainLevelProjectionType);
             CameraRenderState camera = renderer.gameRenderState().levelRenderState.cameraRenderState;
+            // A same-world, unit-scale portal uses the same depth and post-process
+            // conventions as the main camera. Merge it before bloom and tone mapping.
+            if (!hdrFailed && views.size() == 1 && nestedViewsOwned.isEmpty()) {
+                PortalView v = views.getFirst();
+                if (v.ready && v.target != null && hdrInputs.containsKey(v.target)
+                    && v.portal.getDestDim() == v.portal.getOriginWorld().dimension()
+                    && Math.abs(v.portal.getScaling() - 1.0) < 1e-6 && !v.hdrComposited
+                    && !usesLoadingPlaceholder(v.portal)
+                    && !(v.portal instanceof qouteall.imm_ptl.core.portal.EndPortalEntity)) {
+                    try {
+                        sourceDepth = copyForPostProcessing(main.getDepthTextureView());
+                        drawViews(main, new Matrix4f(camera.viewRotationMatrix), camera.pos, color);
+                        v.hdrComposited = true;
+                        return;
+                    }
+                    catch (Throwable e) {
+                        hdrFailed = true;
+                        LOGGER.error("Portal HDR composite unavailable, using resolved panes", e);
+                    }
+                    finally {
+                        sourceDepth = null;
+                    }
+                }
+                if (v.hdrComposited) return;
+            }
             drawViews(main, new Matrix4f(camera.viewRotationMatrix), camera.pos, color);
         }
         finally {
@@ -2219,7 +2338,7 @@ public class PortalViewRenderer {
                     drawShaderFallback(view, mainTarget, viewRotation, cameraPos);
                     continue;
                 }
-                drawView(view, mainTarget, viewRotation, cameraPos, null);
+                if (!view.hdrComposited) drawView(view, mainTarget, viewRotation, cameraPos, null);
                 drawOverlay(view, mainTarget, viewRotation, cameraPos);
                 boolean netherPlaceholder = usesLoadingPlaceholder(view.portal);
                 boolean endPlaceholder = view.portal instanceof qouteall.imm_ptl.core.portal.EndPortalEntity;
@@ -2447,10 +2566,17 @@ public class PortalViewRenderer {
                     () -> "Portal view", bloom != null ? bloom : mainTarget.getColorTextureView(), Optional.empty(),
                     mainTarget.getDepthTextureView(), OptionalDouble.empty()
                 )) {
-                    renderPass.setPipeline(RenderSystem.getCompiledPipeline(bloom != null ? BLOOM_PIPELINE : PORTAL_VIEW_PIPELINE));
+                    HdrInput hdr = sourceDepth == null ? null : hdrInputs.get(view.target);
+                    renderPass.setPipeline(RenderSystem.getCompiledPipeline(
+                        hdr != null ? HDR_PORTAL_PIPELINE : bloom != null ? BLOOM_PIPELINE : PORTAL_VIEW_PIPELINE
+                    ));
                     RenderSystem.bindDefaultUniforms(renderPass);
                     renderPass.setUniform("DynamicTransforms", dynamicTransform);
-                    renderPass.setUniform("Sampler0", view.target.getColorTextureView(), viewSampler);
+                    renderPass.setUniform("Sampler0", hdr != null ? hdr.color() : view.target.getColorTextureView(), viewSampler);
+                    if (hdr != null) {
+                        renderPass.setUniform("Sampler1", hdr.depth(), sampler);
+                        renderPass.setUniform("Sampler2", sourceDepth, sampler);
+                    }
                     renderPass.setVertexBuffer(0, vertexBuffer.slice());
                     renderPass.setIndexBuffer(indexBuffer, indices.type());
                     renderPass.drawIndexed(vertexCount, 1, 0, 0, 0);
