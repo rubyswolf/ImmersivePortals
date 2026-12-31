@@ -12,6 +12,8 @@
     "iris.MixinIrisLevelExtractor",
     "iris.MixinIrisCommonUniforms",
     "iris.MixinIrisBiomeUniforms",
+    "iris.MixinIrisCustomUniforms",
+    "iris.MixinIrisSmoothFloat",
     "iris.MixinIrisShaderCreator",
     "iris.MixinIrisHandRenderer",
     "euphoria.MixinEuphoriaDimensionShaderRefresh",

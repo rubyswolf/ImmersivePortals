@@ -13,7 +13,29 @@ public final class IrisPortalBiome {
 
     private static final ThreadLocal<Sample> current = new ThreadLocal<>();
 
+    private static final ThreadLocal<Boolean> resetBlend = new ThreadLocal<>();
+
     private IrisPortalBiome() {}
+
+    public static boolean isActive() {
+        return current.get() != null;
+    }
+
+    public static boolean shouldResetBlend() {
+        return Boolean.TRUE.equals(resetBlend.get());
+    }
+
+    public static void withResetBlend(Runnable update) {
+        Boolean previous = resetBlend.get();
+        resetBlend.set(true);
+        try {
+            update.run();
+        }
+        finally {
+            if (previous == null) resetBlend.remove();
+            else resetBlend.set(previous);
+        }
+    }
 
     public static Runnable enter(ClientLevel level, Portal portal) {
         Sample previous = current.get();
