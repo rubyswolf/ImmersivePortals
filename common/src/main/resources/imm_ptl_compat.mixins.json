@@ -11,6 +11,7 @@
     "iris.MixinIrisRenderingPipeline",
     "iris.MixinIrisLevelExtractor",
     "iris.MixinIrisCommonUniforms",
+    "iris.MixinIrisBiomeUniforms",
     "iris.MixinIrisShaderCreator",
     "iris.MixinIrisHandRenderer",
     "euphoria.MixinEuphoriaDimensionShaderRefresh",

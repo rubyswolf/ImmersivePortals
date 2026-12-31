@@ -234,6 +234,8 @@ public class IPCompatMixinPlugin implements IMixinConfigPlugin {
                     && hasField(node, "renderTargets", "Lnet/irisshaders/iris/targets/RenderTargets;");
                 case "MixinIrisRenderingPipeline" -> matchesIrisRenderingPipeline(node);
                 case "MixinIrisLevelExtractor" -> matchesIrisLevelExtractor(node);
+                case "MixinIrisBiomeUniforms" -> hasMethod(node, "lambda$addBiomeUniforms$0",
+                    "(Lnet/minecraft/client/player/LocalPlayer;)I");
                 case "MixinIrisCommonUniforms" -> {
                     boolean matched = matchesIrisCommonUniforms(node);
                     if (matched) {

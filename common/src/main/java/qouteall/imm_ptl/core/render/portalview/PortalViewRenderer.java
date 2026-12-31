@@ -2115,6 +2115,7 @@ public class PortalViewRenderer {
             net.minecraft.client.renderer.CloudRenderer originalClouds = rendererAccess.ip_getCloudRenderer();
             rendererAccess.ip_setCloudRenderer(acquireCloudRenderer());
             Runnable endIrisView = null;
+            Runnable restoreIrisBiome = null;
             boolean prevCurrentViewIsIris = currentViewIsIris;
             currentViewIsIris = irisView;
             boolean irisEnded = false;
@@ -2122,6 +2123,7 @@ public class PortalViewRenderer {
             Matrix4f savedRenderModelView = new Matrix4f(RenderSystem.getModelViewStack());
             try {
                 if (irisView) {
+                    restoreIrisBiome = qouteall.imm_ptl.core.compat.iris_portal_view.IrisPortalBiome.enter(destWorld, parentPortal);
                     // Iris' LevelRenderer hook now gets this view's pooled camera pipeline (reused or created on first use)
                     endIrisView = iris.beginPortalView(parentPortal.getUUID(), target, frameCounter);
                     if (iris.consumeDidCompileNewPipeline()) {
@@ -2166,6 +2168,7 @@ public class PortalViewRenderer {
                 }
             }
             finally {
+                if (restoreIrisBiome != null) restoreIrisBiome.run();
                 if (!renderedSuccessfully) {
                     restoreModelViewStack(RenderSystem.getModelViewStack(), savedRenderModelView);
                 }
